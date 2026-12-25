@@ -186,7 +186,7 @@ function QuizPassRates({ detail }: { detail: CourseDetailData }) {
   );
 }
 
-export function CourseDetail({ detail }: { detail: CourseDetailData }) {
+export function CourseDetailSection({ detail }: { detail: CourseDetailData }) {
   return (
     <div className="mt-4 grid gap-4 lg:grid-cols-2">
       <div className="lg:col-span-2">

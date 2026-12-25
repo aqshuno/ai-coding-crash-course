@@ -843,6 +843,24 @@ describe("instructorAnalyticsService", () => {
       expect(dashboard({ course: String(rivalCourse.id) }).courseDetail).toBeNull();
       expect(dashboard({ course: String(rivalCourse.id) }, rival.id).courseDetail).not.toBeNull();
     });
+
+    it("never mixes in another instructor's lessons, ratings or quiz attempts", () => {
+      const rival = addRival();
+      const rivalCourse = addCourse(rival.id, "rival-course");
+      const [rivalLesson] = addLessons(rivalCourse.id, 1);
+      addStudentWithProgress(rivalCourse.id, [rivalLesson.id]);
+      addRating(rivalCourse.id, 1);
+      addAttempts(addQuiz(rivalLesson.id, "Rival quiz").id, 0, 3);
+      const [mine] = addLessons(base.course.id, 1);
+      addStudentWithProgress(base.course.id, [mine.id]);
+
+      const detail = dashboard({ course: String(base.course.id) }).courseDetail!;
+
+      expect(detail.enrolledStudents).toBe(1);
+      expect(detail.funnel.map((l) => l.lessonId)).toEqual([mine.id]);
+      expect(detail.ratingDistribution.map((r) => r.count)).toEqual([0, 0, 0, 0, 0]);
+      expect(detail.quizzes).toEqual([]);
+    });
   });
 
   describe("course detail: rating distribution", () => {

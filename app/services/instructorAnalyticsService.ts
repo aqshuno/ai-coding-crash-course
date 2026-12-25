@@ -755,7 +755,7 @@ function getRatingDistribution(courseId: number): RatingDistributionRow[] {
   }));
 }
 
-/** Attempt counts per quiz in the course, in module then lesson order. */
+/** Pass rate per quiz in the course, in module then lesson order, with the hardest quiz flagged. */
 function getQuizPassRates(courseId: number): QuizPassRate[] {
   const rows = db
     .select({
