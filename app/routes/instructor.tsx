@@ -11,11 +11,13 @@ import { AlertTriangle, BookOpen, GraduationCap, Plus, Users } from "lucide-reac
 import { CourseImage } from "~/components/course-image";
 import { data, isRouteErrorResponse } from "react-router";
 import { CourseStatus, UserRole } from "~/db/schema";
+import { getInstructorDashboard } from "~/services/instructorAnalyticsService";
+import { InstructorAnalytics } from "~/components/instructor-analytics";
 
 export function meta() {
   return [
-    { title: "My Courses — Cadence" },
-    { name: "description", content: "Manage your courses" },
+    { title: "Instructor Dashboard — Cadence" },
+    { name: "description", content: "Revenue analytics and your courses" },
   ];
 }
 
@@ -56,7 +58,13 @@ export async function loader({ request }: Route.LoaderArgs) {
     };
   });
 
-  return { courses: coursesWithStats };
+  const searchParams = new URL(request.url).searchParams;
+  const analytics = getInstructorDashboard(currentUserId, {
+    range: searchParams.get("range"),
+    course: searchParams.get("course"),
+  });
+
+  return { courses: coursesWithStats, analytics };
 }
 
 function statusBadge(status: string) {
@@ -121,7 +129,7 @@ export function HydrateFallback() {
 export default function InstructorDashboard({
   loaderData,
 }: Route.ComponentProps) {
-  const { courses } = loaderData;
+  const { courses, analytics } = loaderData;
 
   return (
     <div className="mx-auto max-w-7xl p-6 lg:p-8">
@@ -131,16 +139,24 @@ export default function InstructorDashboard({
           Home
         </Link>
         <span className="mx-2">/</span>
-        <span className="text-foreground">My Courses</span>
+        <span className="text-foreground">Instructor Dashboard</span>
       </nav>
 
-      <div className="mb-8 flex items-center justify-between">
-        <div>
-          <h1 className="text-3xl font-bold">My Courses</h1>
-          <p className="mt-1 text-muted-foreground">
-            Manage your courses and track enrollments
-          </p>
-        </div>
+      <div className="mb-8">
+        <h1 className="text-3xl font-bold">Instructor Dashboard</h1>
+        <p className="mt-1 text-muted-foreground">
+          Track your earnings and manage your courses
+        </p>
+      </div>
+
+      <InstructorAnalytics
+        filters={analytics.filters}
+        courses={analytics.courses}
+        kpis={analytics.kpis}
+      />
+
+      <div className="mb-6 flex items-center justify-between">
+        <h2 className="text-xl font-semibold">Your courses</h2>
         <Link to="/instructor/new">
           <Button>
             <Plus className="mr-2 size-4" />

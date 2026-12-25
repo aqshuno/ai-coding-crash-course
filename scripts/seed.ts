@@ -5,6 +5,7 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import path from "path";
 import { fileURLToPath } from "url";
 import * as schema from "../app/db/schema";
+import { calculatePppPrice } from "../app/lib/ppp";
 import {
   UserRole,
   CourseStatus,
@@ -29,6 +30,17 @@ function daysAgo(n: number): string {
   const d = new Date();
   d.setDate(d.getDate() - n);
   return d.toISOString();
+}
+
+// Deterministic PRNG (mulberry32) so generated data is identical on every run
+function createRandom(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
 function slugify(title: string): string {
@@ -1913,17 +1925,106 @@ You've completed the Building REST APIs course. You now have the skills to build
     `Created 1 team with Bossy McBossface as admin, 1 team purchase, and ${seededCoupons.length} coupons (2 redeemed, 3 available).`
   );
 
+  // ─── Analytics Batch ───
+  // ~40 extra students with purchases spread over the last 90 days across
+  // mixed (including PPP-eligible) countries, and lesson progress that decays
+  // along each course so a drop-off curve is visible. A fixed-seed PRNG keeps
+  // the shape identical between runs.
+
+  const random = createRandom(20240601);
+  const ANALYTICS_STUDENT_COUNT = 40;
+  const analyticsCountries: (string | null)[] = [
+    "US", "US", "US", "GB", "DE", "CA", "AU", "FR",
+    "BR", "MX", "PL", "TR",
+    "IN", "IN", "CO", "PH", "ID", "ZA",
+    "NG", "PK", "EG",
+    null,
+  ];
+  const analyticsCourses = [
+    { course: course1, lessonIds: course1LessonIds },
+    { course: course2, lessonIds: course2LessonIds },
+  ];
+
+  const analyticsStudents = db
+    .insert(schema.users)
+    .values(
+      Array.from({ length: ANALYTICS_STUDENT_COUNT }, (_, i) => {
+        const n = String(i + 1).padStart(2, "0");
+        return {
+          name: `Analytics Student ${n}`,
+          email: `analytics.student${n}@student.dev`,
+          role: UserRole.Student,
+          createdAt: daysAgo(90),
+        };
+      })
+    )
+    .returning()
+    .all();
+
+  const analyticsPurchases: (typeof schema.purchases.$inferInsert)[] = [];
+  const analyticsEnrollments: (typeof schema.enrollments.$inferInsert)[] = [];
+  const analyticsProgress: (typeof schema.lessonProgress.$inferInsert)[] = [];
+
+  analyticsStudents.forEach((student) => {
+    // Most students buy the TypeScript course; about a third also buy the API course
+    const picks = random() < 0.35 ? [0, 1] : [random() < 0.65 ? 0 : 1];
+    const country = analyticsCountries[Math.floor(random() * analyticsCountries.length)];
+
+    picks.forEach((courseIndex) => {
+      const { course, lessonIds } = analyticsCourses[courseIndex];
+      const boughtDaysAgo = Math.floor(random() * 90);
+
+      analyticsPurchases.push({
+        userId: student.id,
+        courseId: course.id,
+        amountPaid: calculatePppPrice(course.price, country),
+        country,
+        createdAt: daysAgo(boughtDaysAgo),
+      });
+      analyticsEnrollments.push({
+        userId: student.id,
+        courseId: course.id,
+        enrolledAt: daysAgo(boughtDaysAgo),
+      });
+
+      // Each lesson is completed with a probability that falls along the course,
+      // with a cliff after the fifth lesson; the first miss ends the student's run.
+      for (let k = 0; k < lessonIds.length; k++) {
+        const continueProbability = k < 5 ? 0.95 : k === 5 ? 0.6 : 0.88;
+        if (random() > continueProbability) break;
+        analyticsProgress.push({
+          userId: student.id,
+          lessonId: lessonIds[k],
+          status: LessonProgressStatus.Completed,
+          completedAt: daysAgo(Math.max(0, boughtDaysAgo - k - 1)),
+        });
+      }
+    });
+  });
+
+  db.insert(schema.purchases).values(analyticsPurchases).run();
+  db.insert(schema.enrollments).values(analyticsEnrollments).run();
+  db.insert(schema.lessonProgress).values(analyticsProgress).run();
+
+  console.log(
+    `Created ${analyticsStudents.length} analytics students with ${analyticsPurchases.length} purchases and ${analyticsProgress.length} completed lessons.`
+  );
+
   console.log("\n✓ Seed complete!");
-  console.log("  Users: 9 (1 admin, 2 instructors, 6 students)");
+  console.log(
+    `  Users: ${9 + analyticsStudents.length} (1 admin, 2 instructors, ${6 + analyticsStudents.length} students)`
+  );
   console.log("  Categories: 5");
   console.log(
     `  Courses: 2 (${course1LessonIds.length} + ${course2LessonIds.length} lessons)`
   );
   console.log("  Quizzes: 3");
-  console.log("  Enrollments: 7");
+  console.log(`  Enrollments: ${7 + analyticsEnrollments.length}`);
   console.log("  Course ratings: 6");
   console.log("  Lesson comments: 15 (4 questions awaiting an answer)");
-  console.log("  Purchases: 6 (5 individual + 1 team)");
+  console.log(
+    `  Purchases: ${6 + analyticsPurchases.length} (${5 + analyticsPurchases.length} individual + 1 team)`
+  );
   console.log("  Teams: 1 (with 5 coupons)");
 }
 
