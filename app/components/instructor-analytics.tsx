@@ -1,10 +1,16 @@
 import { useSubmit } from "react-router";
-import { DollarSign, ShoppingCart, TrendingDown, TrendingUp, UserPlus } from "lucide-react";
+import { DollarSign, GraduationCap, ShoppingCart, Star, TrendingDown, TrendingUp, UserPlus } from "lucide-react";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
 import { CourseStatus } from "~/db/schema";
+import {
+  CourseSummaryTable,
+  formatPercent,
+  formatRating,
+} from "~/components/course-summary-table";
 import { RevenueCharts } from "~/components/revenue-charts";
 import { formatUsd } from "~/lib/utils";
 import type {
+  CourseSummaryRow,
   DashboardFilters,
   InstructorCourseOption,
   InstructorKpis,
@@ -65,14 +71,16 @@ function Change({ kpi, showChange }: { kpi: KpiValue; showChange: boolean }) {
 function KpiCard({
   label,
   value,
+  detail,
   kpi,
   showChange,
   icon: Icon,
 }: {
   label: string;
   value: string;
-  kpi: KpiValue;
-  showChange: boolean;
+  detail?: string;
+  kpi?: KpiValue;
+  showChange?: boolean;
   icon: typeof DollarSign;
 }) {
   return (
@@ -85,7 +93,10 @@ function KpiCard({
       </CardHeader>
       <CardContent>
         <div className="text-2xl font-bold">{value}</div>
-        <Change kpi={kpi} showChange={showChange} />
+        {kpi && <Change kpi={kpi} showChange={showChange ?? false} />}
+        {detail && (
+          <p className="mt-1 text-xs text-muted-foreground">{detail}</p>
+        )}
       </CardContent>
     </Card>
   );
@@ -95,12 +106,14 @@ export function InstructorAnalytics({
   filters,
   courses,
   kpis,
+  courseSummary,
   revenueSeries,
   breakdown,
 }: {
   filters: DashboardFilters;
   courses: InstructorCourseOption[];
   kpis: InstructorKpis;
+  courseSummary: CourseSummaryRow[];
   revenueSeries: RevenueSeries;
   breakdown: SalesBreakdown;
 }) {
@@ -150,7 +163,7 @@ export function InstructorAnalytics({
         </form>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <KpiCard
           label="Gross revenue (USD)"
           value={formatUsd(kpis.revenue.current)}
@@ -172,9 +185,33 @@ export function InstructorAnalytics({
           showChange={showChange}
           icon={UserPlus}
         />
+        <KpiCard
+          label="Completion rate"
+          value={formatPercent(kpis.completion.rate)}
+          detail={
+            kpis.completion.averageProgress === null
+              ? "No lessons or enrollments yet"
+              : `${formatPercent(kpis.completion.averageProgress)} average progress · ${kpis.completion.completedStudents} of ${kpis.completion.enrolledStudents} finished`
+          }
+          icon={GraduationCap}
+        />
+        <KpiCard
+          label="Average rating"
+          value={formatRating(kpis.rating.average)}
+          detail={
+            kpis.rating.count === 0
+              ? "No ratings yet"
+              : `${kpis.rating.count} ${kpis.rating.count === 1 ? "rating" : "ratings"}`
+          }
+          icon={Star}
+        />
       </div>
 
       <RevenueCharts revenueSeries={revenueSeries} breakdown={breakdown} />
+
+      {filters.courseId === null && (
+        <CourseSummaryTable rows={courseSummary} range={filters.range} />
+      )}
 
       {!hasActivity && (
         <p className="mt-4 rounded-md border border-dashed p-4 text-center text-sm text-muted-foreground">

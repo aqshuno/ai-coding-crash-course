@@ -153,6 +153,7 @@ export default function InstructorDashboard({
         filters={analytics.filters}
         courses={analytics.courses}
         kpis={analytics.kpis}
+        courseSummary={analytics.courseSummary}
         revenueSeries={analytics.revenueSeries}
         breakdown={analytics.breakdown}
       />

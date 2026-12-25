@@ -84,6 +84,55 @@ function addCourse(
     .get();
 }
 
+function addLessons(courseId: number, count: number) {
+  const module = testDb
+    .insert(schema.modules)
+    .values({ courseId, title: "Module", position: 1 })
+    .returning()
+    .get();
+  return Array.from({ length: count }, (_, index) =>
+    testDb
+      .insert(schema.lessons)
+      .values({ moduleId: module.id, title: `Lesson ${index + 1}`, position: index + 1 })
+      .returning()
+      .get()
+  );
+}
+
+/** Enrolls a new student who has completed the given lessons. */
+function addStudentWithProgress(
+  courseId: number,
+  completedLessonIds: number[],
+  inProgressLessonIds: number[] = []
+) {
+  const enrollment = addEnrollment(courseId, "2025-01-10T00:00:00.000Z");
+  const progress = [
+    ...completedLessonIds.map((lessonId) => ({
+      lessonId,
+      status: schema.LessonProgressStatus.Completed,
+    })),
+    ...inProgressLessonIds.map((lessonId) => ({
+      lessonId,
+      status: schema.LessonProgressStatus.InProgress,
+    })),
+  ];
+  for (const { lessonId, status } of progress) {
+    testDb
+      .insert(schema.lessonProgress)
+      .values({ userId: enrollment.userId, lessonId, status })
+      .run();
+  }
+  return enrollment;
+}
+
+function addRating(courseId: number, rating: number) {
+  const student = addStudent(uniqueEmail("rater"));
+  testDb
+    .insert(schema.courseRatings)
+    .values({ userId: student.id, courseId, rating })
+    .run();
+}
+
 function dashboard(
   filters: { range?: string | null; course?: string | null } = {},
   instructorId = base.instructor.id
@@ -422,6 +471,190 @@ describe("instructorAnalyticsService", () => {
         byTier: [],
         byCountry: [],
       });
+    });
+  });
+
+  describe("completion", () => {
+    it("counts a student as completed only when every lesson is completed", () => {
+      const [a, b, c, d] = addLessons(base.course.id, 4);
+      addStudentWithProgress(base.course.id, [a.id, b.id, c.id, d.id]);
+      addStudentWithProgress(base.course.id, [a.id, b.id], [c.id]);
+
+      const { completion } = dashboard().kpis;
+
+      expect(completion.enrolledStudents).toBe(2);
+      expect(completion.completedStudents).toBe(1);
+      expect(completion.rate).toBe(50);
+    });
+
+    it("averages per-student progress as a percentage of the course's lessons", () => {
+      const [a, b, c, d] = addLessons(base.course.id, 4);
+      addStudentWithProgress(base.course.id, [a.id, b.id, c.id, d.id]); // 100%
+      addStudentWithProgress(base.course.id, [a.id, b.id]); // 50%
+      addStudentWithProgress(base.course.id, [], [a.id]); // 0%: in progress only
+
+      expect(dashboard().kpis.completion.averageProgress).toBe(50);
+    });
+
+    it("includes free and coupon enrollments that have no purchase", () => {
+      const [a] = addLessons(base.course.id, 1);
+      addStudentWithProgress(base.course.id, [a.id]);
+      addPurchase(base.course.id, 1000, "2025-06-10T00:00:00.000Z");
+
+      const { completion, sales } = dashboard().kpis;
+
+      expect(sales.current).toBe(1);
+      expect(completion.enrolledStudents).toBe(1);
+      expect(completion.rate).toBe(100);
+    });
+
+    it("has no value when the course has no lessons", () => {
+      addEnrollment(base.course.id, "2025-06-10T00:00:00.000Z");
+
+      expect(dashboard().kpis.completion).toMatchObject({
+        rate: null,
+        averageProgress: null,
+      });
+    });
+
+    it("has no value when the course has no enrollments", () => {
+      addLessons(base.course.id, 3);
+
+      expect(dashboard().kpis.completion).toMatchObject({
+        rate: null,
+        averageProgress: null,
+        enrolledStudents: 0,
+      });
+    });
+
+    it("ignores the selected range", () => {
+      const [a] = addLessons(base.course.id, 1);
+      addStudentWithProgress(base.course.id, [a.id]); // enrolled 2025-01-10
+
+      expect(dashboard({ range: "7d" }).kpis.completion.rate).toBe(100);
+    });
+
+    it("is restricted to the selected course", () => {
+      const other = addCourse(base.instructor.id, "other");
+      const [a] = addLessons(base.course.id, 1);
+      addLessons(other.id, 1);
+      addStudentWithProgress(base.course.id, [a.id]);
+      addStudentWithProgress(other.id, []);
+
+      expect(dashboard().kpis.completion.rate).toBe(50);
+      expect(dashboard({ course: String(other.id) }).kpis.completion.rate).toBe(0);
+    });
+  });
+
+  describe("rating", () => {
+    it("weights the average by rating count across courses", () => {
+      const other = addCourse(base.instructor.id, "other");
+      [5, 5, 4].forEach((rating) => addRating(base.course.id, rating)); // avg 4.67
+      addRating(other.id, 1); // avg 1
+
+      const { rating } = dashboard().kpis;
+
+      expect(rating.count).toBe(4);
+      // (5+5+4+1)/4, not the mean of per-course averages (2.83)
+      expect(rating.average).toBe(3.75);
+    });
+
+    it("has no value when there are no ratings", () => {
+      expect(dashboard().kpis.rating).toEqual({ average: null, count: 0 });
+    });
+
+    it("follows the selected course and ignores the range", () => {
+      const other = addCourse(base.instructor.id, "other");
+      addRating(base.course.id, 5);
+      addRating(other.id, 2);
+
+      expect(dashboard({ course: String(other.id), range: "7d" }).kpis.rating).toEqual({
+        average: 2,
+        count: 1,
+      });
+    });
+
+    it("excludes another instructor's ratings", () => {
+      const rival = addRival();
+      addRating(addCourse(rival.id, "rival-course").id, 1);
+      addRating(base.course.id, 5);
+
+      expect(dashboard().kpis.rating).toEqual({ average: 5, count: 1 });
+    });
+  });
+
+  describe("course summary", () => {
+    it("lists enrollments, revenue, completion rate and rating for every owned course", () => {
+      const quiet = addCourse(base.instructor.id, "quiet", schema.CourseStatus.Draft);
+      const [a, b] = addLessons(base.course.id, 2);
+      addStudentWithProgress(base.course.id, [a.id, b.id]);
+      addStudentWithProgress(base.course.id, [a.id]);
+      addPurchase(base.course.id, 4999, "2025-06-10T00:00:00.000Z");
+      addPurchase(base.course.id, 1000, "2025-06-11T00:00:00.000Z");
+      addRating(base.course.id, 5);
+      addRating(base.course.id, 4);
+      // Enrollments created by addStudentWithProgress are dated 2025-01-10; add two in range.
+      addEnrollment(base.course.id, "2025-06-12T00:00:00.000Z");
+      addEnrollment(base.course.id, "2025-06-13T00:00:00.000Z");
+
+      const { courseSummary } = dashboard();
+
+      expect(courseSummary).toEqual([
+        {
+          id: quiet.id,
+          title: "Course quiet",
+          status: "draft",
+          enrollments: 0,
+          revenue: 0,
+          completionRate: null,
+          averageRating: null,
+          ratingCount: 0,
+        },
+        {
+          id: base.course.id,
+          title: "Test Course",
+          status: "published",
+          enrollments: 2,
+          revenue: 5999,
+          completionRate: 25, // 1 of 4 enrolled students finished
+          averageRating: 4.5,
+          ratingCount: 2,
+        },
+      ]);
+    });
+
+    it("scopes revenue and enrollments to the range but not completion or rating", () => {
+      const [a] = addLessons(base.course.id, 1);
+      addStudentWithProgress(base.course.id, [a.id]); // enrolled 2025-01-10
+      addPurchase(base.course.id, 1000, "2025-06-10T00:00:00.000Z");
+      addPurchase(base.course.id, 700, "2025-03-01T00:00:00.000Z");
+      addRating(base.course.id, 3);
+
+      const [row] = dashboard({ range: "7d" }).courseSummary;
+
+      expect(row).toMatchObject({
+        enrollments: 0,
+        revenue: 1000,
+        completionRate: 100,
+        averageRating: 3,
+      });
+      expect(dashboard({ range: "all" }).courseSummary[0]).toMatchObject({
+        enrollments: 1,
+        revenue: 1700,
+      });
+    });
+
+    it("excludes another instructor's courses", () => {
+      const rival = addRival();
+      addPurchase(addCourse(rival.id, "rival-course").id, 8000, "2025-06-10T00:00:00.000Z");
+
+      expect(dashboard().courseSummary.map((row) => row.id)).toEqual([base.course.id]);
+    });
+
+    it("is empty when a single course is selected", () => {
+      addPurchase(base.course.id, 1000, "2025-06-10T00:00:00.000Z");
+
+      expect(dashboard({ course: String(base.course.id) }).courseSummary).toEqual([]);
     });
   });
 
