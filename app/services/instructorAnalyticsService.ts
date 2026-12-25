@@ -5,8 +5,13 @@ import {
   courseRatings,
   courses,
   enrollments,
+  lessonProgress,
+  lessons,
   LessonProgressStatus,
+  modules,
   purchases,
+  quizAttempts,
+  quizzes,
 } from "~/db/schema";
 
 // ─── Instructor Analytics Service ───
@@ -111,12 +116,54 @@ export interface CourseSummaryRow extends InstructorCourseOption {
   ratingCount: number;
 }
 
+export interface FunnelLesson {
+  lessonId: number;
+  title: string;
+  moduleTitle: string;
+  completedStudents: number;
+  /** Percentage of all enrolled students who completed the lesson; null when nobody is enrolled. */
+  share: number | null;
+  /** True for the lesson that follows the largest drop in completions. */
+  isLargestDrop: boolean;
+}
+
+export interface RatingDistributionRow {
+  stars: number;
+  count: number;
+}
+
+export interface QuizPassRate {
+  quizId: number;
+  title: string;
+  lessonTitle: string;
+  moduleTitle: string;
+  attempts: number;
+  passedAttempts: number;
+  /** Percentage of attempts that passed; null when the quiz has no attempts. */
+  passRate: number | null;
+  /** True for the attempted quiz with the lowest pass rate. */
+  isHardest: boolean;
+}
+
+export interface CourseDetail {
+  courseId: number;
+  enrolledStudents: number;
+  /** Lessons in module then lesson order. */
+  funnel: FunnelLesson[];
+  /** One row per star, 1 to 5, including stars nobody gave. */
+  ratingDistribution: RatingDistributionRow[];
+  /** Quizzes in module then lesson order. */
+  quizzes: QuizPassRate[];
+}
+
 export interface InstructorDashboard {
   filters: DashboardFilters;
   courses: InstructorCourseOption[];
   kpis: InstructorKpis;
   /** One row per owned course; empty when a single course is selected. */
   courseSummary: CourseSummaryRow[];
+  /** Null unless a single course is selected. */
+  courseDetail: CourseDetail | null;
   revenueSeries: RevenueSeries;
   breakdown: SalesBreakdown;
 }
@@ -613,6 +660,159 @@ function getCourseSummary(
   });
 }
 
+/**
+ * Lessons in module then lesson order, each with the number of currently
+ * enrolled students who completed it. Progress left behind by students who
+ * have since unenrolled is ignored so the share stays within 0–100%.
+ */
+function getLessonCompletions(courseId: number) {
+  return db
+    .select({
+      lessonId: lessons.id,
+      title: lessons.title,
+      moduleTitle: modules.title,
+      completedStudents: sql<number>`count(distinct ${lessonProgress.userId})`,
+    })
+    .from(lessons)
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .leftJoin(
+      lessonProgress,
+      and(
+        eq(lessonProgress.lessonId, lessons.id),
+        eq(lessonProgress.status, LessonProgressStatus.Completed),
+        sql`exists (
+          select 1 from ${enrollments}
+          where ${enrollments.courseId} = ${modules.courseId}
+            and ${enrollments.userId} = ${lessonProgress.userId}
+        )`
+      )
+    )
+    .where(eq(modules.courseId, courseId))
+    .groupBy(lessons.id)
+    .orderBy(modules.position, lessons.position, lessons.id)
+    .all();
+}
+
+function getEnrolledStudents(courseId: number): number {
+  const row = db
+    .select({ count: sql<number>`count(*)` })
+    .from(enrollments)
+    .where(eq(enrollments.courseId, courseId))
+    .get();
+  return Number(row?.count ?? 0);
+}
+
+function buildFunnel(
+  lessonCompletions: ReturnType<typeof getLessonCompletions>,
+  enrolledStudents: number
+): FunnelLesson[] {
+  // Compare counts, not shares: the denominator is constant, so the order is the same.
+  let largestDrop = 0;
+  let largestDropIndex = -1;
+  lessonCompletions.forEach((lesson, index) => {
+    const drop =
+      index === 0
+        ? 0
+        : Number(lessonCompletions[index - 1].completedStudents) -
+          Number(lesson.completedStudents);
+    if (drop > largestDrop) {
+      largestDrop = drop;
+      largestDropIndex = index;
+    }
+  });
+
+  return lessonCompletions.map((lesson, index) => {
+    const completedStudents = Number(lesson.completedStudents);
+    return {
+      lessonId: lesson.lessonId,
+      title: lesson.title,
+      moduleTitle: lesson.moduleTitle,
+      completedStudents,
+      share:
+        enrolledStudents === 0 ? null : (completedStudents / enrolledStudents) * 100,
+      isLargestDrop: index === largestDropIndex,
+    };
+  });
+}
+
+const STAR_VALUES = [1, 2, 3, 4, 5];
+
+function getRatingDistribution(courseId: number): RatingDistributionRow[] {
+  const rows = db
+    .select({
+      stars: courseRatings.rating,
+      count: sql<number>`count(*)`,
+    })
+    .from(courseRatings)
+    .where(eq(courseRatings.courseId, courseId))
+    .groupBy(courseRatings.rating)
+    .all();
+  const countByStars = new Map(rows.map((row) => [row.stars, Number(row.count)]));
+
+  return STAR_VALUES.map((stars) => ({
+    stars,
+    count: countByStars.get(stars) ?? 0,
+  }));
+}
+
+/** Attempt counts per quiz in the course, in module then lesson order. */
+function getQuizPassRates(courseId: number): QuizPassRate[] {
+  const rows = db
+    .select({
+      quizId: quizzes.id,
+      title: quizzes.title,
+      lessonTitle: lessons.title,
+      moduleTitle: modules.title,
+      attempts: sql<number>`count(${quizAttempts.id})`,
+      passedAttempts: sql<number>`coalesce(sum(${quizAttempts.passed}), 0)`,
+    })
+    .from(quizzes)
+    .innerJoin(lessons, eq(quizzes.lessonId, lessons.id))
+    .innerJoin(modules, eq(lessons.moduleId, modules.id))
+    .leftJoin(quizAttempts, eq(quizAttempts.quizId, quizzes.id))
+    .where(eq(modules.courseId, courseId))
+    .groupBy(quizzes.id)
+    .orderBy(modules.position, lessons.position, quizzes.id)
+    .all();
+
+  const rates = rows.map((row) => {
+    const attempts = Number(row.attempts);
+    const passedAttempts = Number(row.passedAttempts);
+    return {
+      ...row,
+      attempts,
+      passedAttempts,
+      passRate: attempts === 0 ? null : (passedAttempts / attempts) * 100,
+    };
+  });
+
+  // Compare counts cross-multiplied to avoid float ties; strict < keeps the earlier quiz on a tie.
+  let hardestIndex = -1;
+  rates.forEach((quiz, index) => {
+    if (quiz.attempts === 0) return;
+    const hardest = rates[hardestIndex];
+    if (
+      !hardest ||
+      quiz.passedAttempts * hardest.attempts < hardest.passedAttempts * quiz.attempts
+    ) {
+      hardestIndex = index;
+    }
+  });
+
+  return rates.map((quiz, index) => ({ ...quiz, isHardest: index === hardestIndex }));
+}
+
+function getCourseDetail(courseId: number): CourseDetail {
+  const enrolledStudents = getEnrolledStudents(courseId);
+  return {
+    courseId,
+    enrolledStudents,
+    funnel: buildFunnel(getLessonCompletions(courseId), enrolledStudents),
+    ratingDistribution: getRatingDistribution(courseId),
+    quizzes: getQuizPassRates(courseId),
+  };
+}
+
 export function getInstructorDashboard(
   instructorId: number,
   rawFilters: { range?: string | null; course?: string | null },
@@ -645,6 +845,8 @@ export function getInstructorDashboard(
             now
           )
         : [],
+    courseDetail:
+      filters.courseId === null ? null : getCourseDetail(filters.courseId),
     revenueSeries: getRevenueSeries(
       instructorId,
       filters.courseId,

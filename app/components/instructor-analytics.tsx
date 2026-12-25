@@ -2,10 +2,12 @@ import { useSubmit } from "react-router";
 import { DollarSign, GraduationCap, ShoppingCart, Star, TrendingDown, TrendingUp, UserPlus } from "lucide-react";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
 import { CourseStatus } from "~/db/schema";
+import { CourseDetail } from "~/components/course-detail";
 import { CourseSummaryTable } from "~/components/course-summary-table";
 import { RevenueCharts } from "~/components/revenue-charts";
 import { formatPercent, formatRating, formatUsd } from "~/lib/utils";
 import type {
+  CourseDetail as CourseDetailData,
   CourseSummaryRow,
   DashboardFilters,
   InstructorCourseOption,
@@ -103,6 +105,7 @@ export function InstructorAnalytics({
   courses,
   kpis,
   courseSummary,
+  courseDetail,
   revenueSeries,
   breakdown,
 }: {
@@ -110,6 +113,7 @@ export function InstructorAnalytics({
   courses: InstructorCourseOption[];
   kpis: InstructorKpis;
   courseSummary: CourseSummaryRow[];
+  courseDetail: CourseDetailData | null;
   revenueSeries: RevenueSeries;
   breakdown: SalesBreakdown;
 }) {
@@ -205,8 +209,10 @@ export function InstructorAnalytics({
 
       <RevenueCharts revenueSeries={revenueSeries} breakdown={breakdown} />
 
-      {filters.courseId === null && (
+      {filters.courseId === null ? (
         <CourseSummaryTable rows={courseSummary} range={filters.range} />
+      ) : (
+        courseDetail && <CourseDetail detail={courseDetail} />
       )}
 
       {!hasActivity && (

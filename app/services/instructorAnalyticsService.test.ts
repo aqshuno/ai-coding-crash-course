@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { eq } from "drizzle-orm";
 import { createTestDb, seedBaseData } from "~/test/setup";
 import * as schema from "~/db/schema";
 
@@ -131,6 +132,49 @@ function addRating(courseId: number, rating: number) {
     .insert(schema.courseRatings)
     .values({ userId: student.id, courseId, rating })
     .run();
+}
+
+function addModule(courseId: number, title: string, position: number) {
+  return testDb
+    .insert(schema.modules)
+    .values({ courseId, title, position })
+    .returning()
+    .get();
+}
+
+function addLesson(moduleId: number, title: string, position: number) {
+  return testDb
+    .insert(schema.lessons)
+    .values({ moduleId, title, position })
+    .returning()
+    .get();
+}
+
+function addQuiz(lessonId: number, title: string) {
+  return testDb
+    .insert(schema.quizzes)
+    .values({ lessonId, title, passingScore: 70 })
+    .returning()
+    .get();
+}
+
+function addAttempts(quizId: number, passed: number, failed: number) {
+  const outcomes = [
+    ...Array<boolean>(passed).fill(true),
+    ...Array<boolean>(failed).fill(false),
+  ];
+  for (const didPass of outcomes) {
+    const student = addStudent(uniqueEmail("taker"));
+    testDb
+      .insert(schema.quizAttempts)
+      .values({
+        userId: student.id,
+        quizId,
+        score: didPass ? 90 : 40,
+        passed: didPass,
+      })
+      .run();
+  }
 }
 
 function dashboard(
@@ -680,6 +724,258 @@ describe("instructorAnalyticsService", () => {
       addPurchase(base.course.id, 1000, "2025-06-10T00:00:00.000Z");
 
       expect(dashboard({ course: String(base.course.id) }).courseSummary).toEqual([]);
+    });
+  });
+
+  describe("course detail: funnel", () => {
+    const detailFor = (courseId: number) =>
+      dashboard({ course: String(courseId) }).courseDetail;
+
+    it("is only present when a single course is selected", () => {
+      expect(dashboard().courseDetail).toBeNull();
+      expect(detailFor(base.course.id)).not.toBeNull();
+    });
+
+    it("lists lessons in module then lesson order with lesson and module titles", () => {
+      // Inserted out of order so id order differs from position order.
+      const second = addModule(base.course.id, "Advanced", 2);
+      const first = addModule(base.course.id, "Basics", 1);
+      addLesson(second.id, "Deep dive", 1);
+      addLesson(first.id, "Wrap up", 2);
+      addLesson(first.id, "Intro", 1);
+
+      const funnel = detailFor(base.course.id)!.funnel;
+
+      expect(funnel.map((l) => [l.moduleTitle, l.title])).toEqual([
+        ["Basics", "Intro"],
+        ["Basics", "Wrap up"],
+        ["Advanced", "Deep dive"],
+      ]);
+    });
+
+    it("divides completed students by all enrollments for every lesson", () => {
+      const [a, b, c] = addLessons(base.course.id, 3);
+      addStudentWithProgress(base.course.id, [a.id, b.id, c.id]);
+      addStudentWithProgress(base.course.id, [a.id, b.id]);
+      addStudentWithProgress(base.course.id, [a.id]);
+      addStudentWithProgress(base.course.id, [], [a.id]); // in progress doesn't count
+
+      const detail = detailFor(base.course.id)!;
+
+      expect(detail.enrolledStudents).toBe(4);
+      expect(detail.funnel.map((l) => [l.completedStudents, l.share])).toEqual([
+        [3, 75],
+        [2, 50],
+        [1, 25],
+      ]);
+    });
+
+    it("ignores progress from students who are no longer enrolled", () => {
+      const [a] = addLessons(base.course.id, 1);
+      const gone = addStudentWithProgress(base.course.id, [a.id]);
+      addStudentWithProgress(base.course.id, [a.id]);
+      testDb
+        .delete(schema.enrollments)
+        .where(eq(schema.enrollments.id, gone.id))
+        .run();
+
+      const detail = detailFor(base.course.id)!;
+
+      expect(detail.enrolledStudents).toBe(1);
+      expect(detail.funnel[0]).toMatchObject({ completedStudents: 1, share: 100 });
+    });
+
+    it("has no shares for a course with no enrollments", () => {
+      addLessons(base.course.id, 2);
+
+      const detail = detailFor(base.course.id)!;
+
+      expect(detail.enrolledStudents).toBe(0);
+      expect(detail.funnel.map((l) => l.share)).toEqual([null, null]);
+      expect(detail.funnel.some((l) => l.isLargestDrop)).toBe(false);
+    });
+
+    it("highlights the lesson after the largest drop between consecutive lessons", () => {
+      const [a, b, c] = addLessons(base.course.id, 4);
+      // completions: a=5, b=4 (drop 1), c=1 (drop 3), d=0 (drop 1)
+      for (let i = 0; i < 5; i++) {
+        const done = [a.id, ...(i < 4 ? [b.id] : []), ...(i < 1 ? [c.id] : [])];
+        addStudentWithProgress(base.course.id, done);
+      }
+
+      const funnel = detailFor(base.course.id)!.funnel;
+
+      expect(funnel.map((l) => l.isLargestDrop)).toEqual([false, false, true, false]);
+    });
+
+    it("highlights the first of tied largest drops", () => {
+      const [a, b] = addLessons(base.course.id, 3);
+      // completions: a=2, b=1 (drop 1), c=0 (drop 1)
+      addStudentWithProgress(base.course.id, [a.id, b.id]);
+      addStudentWithProgress(base.course.id, [a.id]);
+
+      const funnel = detailFor(base.course.id)!.funnel;
+
+      expect(funnel.map((l) => l.isLargestDrop)).toEqual([false, true, false]);
+    });
+
+    it("highlights nothing when the share never falls", () => {
+      const [a, b] = addLessons(base.course.id, 2);
+      addStudentWithProgress(base.course.id, [a.id, b.id]);
+
+      expect(detailFor(base.course.id)!.funnel.some((l) => l.isLargestDrop)).toBe(false);
+    });
+
+    it("ignores the range", () => {
+      const [a] = addLessons(base.course.id, 1);
+      addStudentWithProgress(base.course.id, [a.id]); // enrolled 2025-01-10
+
+      const detail = dashboard({ course: String(base.course.id), range: "7d" }).courseDetail!;
+
+      expect(detail.funnel[0].share).toBe(100);
+    });
+
+    it("is absent for another instructor's course", () => {
+      const rival = addRival();
+      const rivalCourse = addCourse(rival.id, "rival-course");
+      addLessons(rivalCourse.id, 1);
+
+      expect(dashboard({ course: String(rivalCourse.id) }).courseDetail).toBeNull();
+      expect(dashboard({ course: String(rivalCourse.id) }, rival.id).courseDetail).not.toBeNull();
+    });
+  });
+
+  describe("course detail: rating distribution", () => {
+    const detailFor = (courseId: number) =>
+      dashboard({ course: String(courseId) }).courseDetail!;
+
+    it("counts ratings per star with zero for unused stars", () => {
+      [5, 5, 5, 4, 2].forEach((rating) => addRating(base.course.id, rating));
+
+      const { ratingDistribution } = detailFor(base.course.id);
+
+      expect(ratingDistribution).toEqual([
+        { stars: 1, count: 0 },
+        { stars: 2, count: 1 },
+        { stars: 3, count: 0 },
+        { stars: 4, count: 1 },
+        { stars: 5, count: 3 },
+      ]);
+    });
+
+    it("is all zeros for a course with no ratings", () => {
+      expect(detailFor(base.course.id).ratingDistribution.map((r) => r.count)).toEqual([
+        0, 0, 0, 0, 0,
+      ]);
+    });
+
+    it("only counts the selected course and ignores the range", () => {
+      const other = addCourse(base.instructor.id, "other");
+      addRating(other.id, 1);
+      addRating(base.course.id, 3);
+
+      const detail = dashboard({ course: String(base.course.id), range: "7d" }).courseDetail!;
+
+      expect(detail.ratingDistribution.map((r) => r.count)).toEqual([0, 0, 1, 0, 0]);
+    });
+  });
+
+  describe("course detail: quizzes", () => {
+    const detailFor = (courseId: number) =>
+      dashboard({ course: String(courseId) }).courseDetail!;
+
+    it("reports the pass rate per quiz in module then lesson order", () => {
+      const later = addModule(base.course.id, "Later", 2);
+      const earlier = addModule(base.course.id, "Earlier", 1);
+      const laterLesson = addLesson(later.id, "Final lesson", 1);
+      const earlierLesson = addLesson(earlier.id, "First lesson", 1);
+      const finalQuiz = addQuiz(laterLesson.id, "Final quiz");
+      const firstQuiz = addQuiz(earlierLesson.id, "First quiz");
+      addAttempts(finalQuiz.id, 1, 3);
+      addAttempts(firstQuiz.id, 3, 1);
+
+      const { quizzes } = detailFor(base.course.id);
+
+      expect(quizzes).toEqual([
+        {
+          quizId: firstQuiz.id,
+          title: "First quiz",
+          lessonTitle: "First lesson",
+          moduleTitle: "Earlier",
+          attempts: 4,
+          passedAttempts: 3,
+          passRate: 75,
+          isHardest: false,
+        },
+        {
+          quizId: finalQuiz.id,
+          title: "Final quiz",
+          lessonTitle: "Final lesson",
+          moduleTitle: "Later",
+          attempts: 4,
+          passedAttempts: 1,
+          passRate: 25,
+          isHardest: true,
+        },
+      ]);
+    });
+
+    it("identifies the quiz with the lowest pass rate as hardest", () => {
+      const [a, b, c] = addLessons(base.course.id, 3);
+      addAttempts(addQuiz(a.id, "Easy").id, 9, 1); // 90%
+      addAttempts(addQuiz(b.id, "Hard").id, 2, 3); // 40%
+      addAttempts(addQuiz(c.id, "Medium").id, 3, 2); // 60%
+
+      const hardest = detailFor(base.course.id).quizzes.filter((q) => q.isHardest);
+
+      expect(hardest.map((q) => q.title)).toEqual(["Hard"]);
+    });
+
+    it("breaks a tie on pass rate in favour of the earlier quiz", () => {
+      const [a, b] = addLessons(base.course.id, 2);
+      addAttempts(addQuiz(a.id, "First").id, 1, 1);
+      addAttempts(addQuiz(b.id, "Second").id, 2, 2);
+
+      const quizzes = detailFor(base.course.id).quizzes;
+
+      expect(quizzes.map((q) => q.isHardest)).toEqual([true, false]);
+    });
+
+    it("lists a quiz nobody has attempted without a pass rate or hardest flag", () => {
+      const [a, b] = addLessons(base.course.id, 2);
+      addQuiz(a.id, "Untouched");
+      addAttempts(addQuiz(b.id, "Taken").id, 1, 0);
+
+      const quizzes = detailFor(base.course.id).quizzes;
+
+      expect(quizzes[0]).toMatchObject({
+        title: "Untouched",
+        attempts: 0,
+        passRate: null,
+        isHardest: false,
+      });
+      expect(quizzes[1]).toMatchObject({ title: "Taken", passRate: 100, isHardest: true });
+    });
+
+    it("has no hardest quiz when there are no attempts or no quizzes", () => {
+      expect(detailFor(base.course.id).quizzes).toEqual([]);
+
+      const [a] = addLessons(base.course.id, 1);
+      addQuiz(a.id, "Untouched");
+
+      expect(detailFor(base.course.id).quizzes.some((q) => q.isHardest)).toBe(false);
+    });
+
+    it("only includes the selected course's quizzes and ignores the range", () => {
+      const other = addCourse(base.instructor.id, "other");
+      const [mine] = addLessons(base.course.id, 1);
+      const [theirs] = addLessons(other.id, 1);
+      addAttempts(addQuiz(theirs.id, "Other quiz").id, 0, 5);
+      addAttempts(addQuiz(mine.id, "My quiz").id, 1, 0);
+
+      const detail = dashboard({ course: String(base.course.id), range: "7d" }).courseDetail!;
+
+      expect(detail.quizzes.map((q) => q.title)).toEqual(["My quiz"]);
     });
   });
 
