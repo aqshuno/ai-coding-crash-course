@@ -52,6 +52,18 @@ function addEnrollment(courseId: number, enrolledAt: string) {
     .get();
 }
 
+function addRival() {
+  return testDb
+    .insert(schema.users)
+    .values({
+      name: "Rival",
+      email: "rival@example.com",
+      role: schema.UserRole.Instructor,
+    })
+    .returning()
+    .get();
+}
+
 function addCourse(
   instructorId: number,
   slug: string,
@@ -247,6 +259,19 @@ describe("instructorAnalyticsService", () => {
         { date: "2025-06-16", revenue: 0, sales: 0 },
       ]);
     });
+    it("includes the first day and today, and excludes the instant before and after, for 30 day buckets", () => {
+      addPurchase(base.course.id, 100, "2025-05-17T23:59:59.999Z"); // before range
+      addPurchase(base.course.id, 200, "2025-05-18T00:00:00.000Z"); // first day
+      addPurchase(base.course.id, 300, "2025-06-16T23:59:59.999Z"); // end of today
+      addPurchase(base.course.id, 400, "2025-06-17T00:00:00.000Z"); // tomorrow
+
+      const { points } = dashboard({ range: "30d" }).revenueSeries;
+
+      expect(points).toHaveLength(30);
+      expect(points[0]).toEqual({ date: "2025-05-18", revenue: 200, sales: 1 });
+      expect(points[29]).toEqual({ date: "2025-06-16", revenue: 300, sales: 1 });
+    });
+
     it("buckets by UTC week (Monday start) for a 90 day range and zero-fills empty weeks", () => {
       addPurchase(base.course.id, 100, "2025-03-18T23:59:59.999Z"); // before range
       addPurchase(base.course.id, 1000, "2025-03-19T00:00:00.000Z");
@@ -291,16 +316,7 @@ describe("instructorAnalyticsService", () => {
 
     it("excludes other instructors' sales and respects the course filter", () => {
       const other = addCourse(base.instructor.id, "other");
-      const rival = testDb
-        .insert(schema.users)
-        .values({
-          name: "Rival",
-          email: "rival@example.com",
-          role: schema.UserRole.Instructor,
-        })
-        .returning()
-        .get();
-      const rivalCourse = addCourse(rival.id, "rival-course");
+      const rivalCourse = addCourse(addRival().id, "rival-course");
       addPurchase(base.course.id, 1000, "2025-06-16T09:00:00.000Z");
       addPurchase(other.id, 400, "2025-06-16T09:00:00.000Z");
       addPurchase(rivalCourse.id, 9000, "2025-06-16T09:00:00.000Z");
@@ -391,16 +407,7 @@ describe("instructorAnalyticsService", () => {
           enrolledAt: "2025-06-11T09:00:00.000Z",
         })
         .run();
-      const rival = testDb
-        .insert(schema.users)
-        .values({
-          name: "Rival",
-          email: "rival@example.com",
-          role: schema.UserRole.Instructor,
-        })
-        .returning()
-        .get();
-      addPurchase(addCourse(rival.id, "rival-course").id, 8000, "2025-06-10T00:00:00.000Z", "PL");
+      addPurchase(addCourse(addRival().id, "rival-course").id, 8000, "2025-06-10T00:00:00.000Z", "PL");
 
       const { breakdown } = dashboard();
 
