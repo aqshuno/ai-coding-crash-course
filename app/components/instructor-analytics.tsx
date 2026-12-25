@@ -1,6 +1,7 @@
 import { useSubmit } from "react-router";
 import { DollarSign, ShoppingCart, TrendingDown, TrendingUp, UserPlus } from "lucide-react";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
+import { CourseStatus } from "~/db/schema";
 import { formatUsd } from "~/lib/utils";
 import type {
   DashboardFilters,
@@ -20,8 +21,10 @@ const selectClass =
   "h-9 rounded-md border border-input bg-background px-3 text-sm shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 function courseLabel(course: InstructorCourseOption) {
-  if (course.status === "draft") return `${course.title} (Draft)`;
-  if (course.status === "archived") return `${course.title} (Archived)`;
+  if (course.status === CourseStatus.Draft) return `${course.title} (Draft)`;
+  if (course.status === CourseStatus.Archived) {
+    return `${course.title} (Archived)`;
+  }
   return course.title;
 }
 
@@ -111,6 +114,7 @@ export function InstructorAnalytics({
           onChange={(event) => submit(event.currentTarget)}
         >
           <select
+            key={filters.range}
             name="range"
             aria-label="Date range"
             defaultValue={filters.range}
@@ -123,6 +127,7 @@ export function InstructorAnalytics({
             ))}
           </select>
           <select
+            key={filters.courseId ?? "all"}
             name="course"
             aria-label="Course"
             defaultValue={filters.courseId ?? ""}

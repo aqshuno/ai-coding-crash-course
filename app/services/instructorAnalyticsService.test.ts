@@ -18,6 +18,9 @@ import { getInstructorDashboard } from "./instructorAnalyticsService";
 // days) and the previous period covers 2025-04-18..2025-05-17.
 const NOW = new Date("2025-06-16T12:00:00.000Z");
 
+let emailCounter = 0;
+const uniqueEmail = (prefix: string) => `${prefix}-${++emailCounter}@example.com`;
+
 function addStudent(email: string) {
   return testDb
     .insert(schema.users)
@@ -32,7 +35,7 @@ function addPurchase(
   createdAt: string,
   country: string | null = "US"
 ) {
-  const student = addStudent(`buyer-${Math.random()}@example.com`);
+  const student = addStudent(uniqueEmail("buyer"));
   return testDb
     .insert(schema.purchases)
     .values({ userId: student.id, courseId, amountPaid, country, createdAt })
@@ -41,7 +44,7 @@ function addPurchase(
 }
 
 function addEnrollment(courseId: number, enrolledAt: string) {
-  const student = addStudent(`enrollee-${Math.random()}@example.com`);
+  const student = addStudent(uniqueEmail("enrollee"));
   return testDb
     .insert(schema.enrollments)
     .values({ userId: student.id, courseId, enrolledAt })

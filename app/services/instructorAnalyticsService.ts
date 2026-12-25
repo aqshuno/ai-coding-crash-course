@@ -108,7 +108,7 @@ function parseCourseId(
   return owned.some((course) => course.id === id) ? id : null;
 }
 
-/** Counts rows in [start, end) of a timestamp column, or all rows for "all". */
+/** Sums `value` over rows whose timestamp is in [start, end), or all rows when unbounded. */
 function periodSum(
   column: ReturnType<typeof sql>,
   value: ReturnType<typeof sql>,
