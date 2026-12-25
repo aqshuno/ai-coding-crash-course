@@ -2,12 +2,15 @@ import { useSubmit } from "react-router";
 import { DollarSign, ShoppingCart, TrendingDown, TrendingUp, UserPlus } from "lucide-react";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
 import { CourseStatus } from "~/db/schema";
+import { RevenueCharts } from "~/components/revenue-charts";
 import { formatUsd } from "~/lib/utils";
 import type {
   DashboardFilters,
   InstructorCourseOption,
   InstructorKpis,
   KpiValue,
+  RevenueSeries,
+  SalesBreakdown,
 } from "~/services/instructorAnalyticsService";
 
 const RANGE_OPTIONS = [
@@ -92,10 +95,14 @@ export function InstructorAnalytics({
   filters,
   courses,
   kpis,
+  revenueSeries,
+  breakdown,
 }: {
   filters: DashboardFilters;
   courses: InstructorCourseOption[];
   kpis: InstructorKpis;
+  revenueSeries: RevenueSeries;
+  breakdown: SalesBreakdown;
 }) {
   const submit = useSubmit();
   const showChange = filters.range !== "all";
@@ -166,6 +173,8 @@ export function InstructorAnalytics({
           icon={UserPlus}
         />
       </div>
+
+      <RevenueCharts revenueSeries={revenueSeries} breakdown={breakdown} />
 
       {!hasActivity && (
         <p className="mt-4 rounded-md border border-dashed p-4 text-center text-sm text-muted-foreground">

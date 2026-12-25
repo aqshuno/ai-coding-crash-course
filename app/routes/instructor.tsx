@@ -153,6 +153,8 @@ export default function InstructorDashboard({
         filters={analytics.filters}
         courses={analytics.courses}
         kpis={analytics.kpis}
+        revenueSeries={analytics.revenueSeries}
+        breakdown={analytics.breakdown}
       />
 
       <div className="mb-6 flex items-center justify-between">

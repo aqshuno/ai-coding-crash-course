@@ -228,6 +228,196 @@ describe("instructorAnalyticsService", () => {
     });
   });
 
+  describe("revenue series", () => {
+    it("buckets by UTC day for a 7 day range and zero-fills empty days", () => {
+      addPurchase(base.course.id, 1000, "2025-06-10T00:00:00.000Z");
+      addPurchase(base.course.id, 500, "2025-06-10T23:59:59.999Z");
+      addPurchase(base.course.id, 2000, "2025-06-14T08:00:00.000Z");
+
+      const { revenueSeries } = dashboard({ range: "7d" });
+
+      expect(revenueSeries.bucket).toBe("day");
+      expect(revenueSeries.points).toEqual([
+        { date: "2025-06-10", revenue: 1500, sales: 2 },
+        { date: "2025-06-11", revenue: 0, sales: 0 },
+        { date: "2025-06-12", revenue: 0, sales: 0 },
+        { date: "2025-06-13", revenue: 0, sales: 0 },
+        { date: "2025-06-14", revenue: 2000, sales: 1 },
+        { date: "2025-06-15", revenue: 0, sales: 0 },
+        { date: "2025-06-16", revenue: 0, sales: 0 },
+      ]);
+    });
+    it("buckets by UTC week (Monday start) for a 90 day range and zero-fills empty weeks", () => {
+      addPurchase(base.course.id, 100, "2025-03-18T23:59:59.999Z"); // before range
+      addPurchase(base.course.id, 1000, "2025-03-19T00:00:00.000Z");
+      addPurchase(base.course.id, 200, "2025-03-23T23:59:59.999Z"); // Sunday
+      addPurchase(base.course.id, 300, "2025-03-24T00:00:00.000Z"); // Monday
+      addPurchase(base.course.id, 400, "2025-06-16T12:00:00.000Z");
+
+      const { revenueSeries } = dashboard({ range: "90d" });
+      const { points } = revenueSeries;
+
+      expect(revenueSeries.bucket).toBe("week");
+      expect(points).toHaveLength(14);
+      expect(points[0]).toEqual({ date: "2025-03-17", revenue: 1200, sales: 2 });
+      expect(points[1]).toEqual({ date: "2025-03-24", revenue: 300, sales: 1 });
+      expect(points[2]).toEqual({ date: "2025-03-31", revenue: 0, sales: 0 });
+      expect(points[13]).toEqual({ date: "2025-06-16", revenue: 400, sales: 1 });
+    });
+
+    it("uses weekly buckets from the first sale for all time", () => {
+      addPurchase(base.course.id, 700, "2025-05-07T10:00:00.000Z"); // Wed
+      addPurchase(base.course.id, 300, "2025-06-02T10:00:00.000Z"); // Mon
+
+      const { revenueSeries } = dashboard({ range: "all" });
+
+      expect(revenueSeries.bucket).toBe("week");
+      expect(revenueSeries.points.map((p) => p.date)).toEqual([
+        "2025-05-05",
+        "2025-05-12",
+        "2025-05-19",
+        "2025-05-26",
+        "2025-06-02",
+        "2025-06-09",
+        "2025-06-16",
+      ]);
+      expect(revenueSeries.points[0].revenue).toBe(700);
+      expect(revenueSeries.points[4].revenue).toBe(300);
+    });
+
+    it("returns no points for all time when there are no sales", () => {
+      expect(dashboard({ range: "all" }).revenueSeries.points).toEqual([]);
+    });
+
+    it("excludes other instructors' sales and respects the course filter", () => {
+      const other = addCourse(base.instructor.id, "other");
+      const rival = testDb
+        .insert(schema.users)
+        .values({
+          name: "Rival",
+          email: "rival@example.com",
+          role: schema.UserRole.Instructor,
+        })
+        .returning()
+        .get();
+      const rivalCourse = addCourse(rival.id, "rival-course");
+      addPurchase(base.course.id, 1000, "2025-06-16T09:00:00.000Z");
+      addPurchase(other.id, 400, "2025-06-16T09:00:00.000Z");
+      addPurchase(rivalCourse.id, 9000, "2025-06-16T09:00:00.000Z");
+
+      const total = (series: { points: { revenue: number }[] }) =>
+        series.points.reduce((sum, p) => sum + p.revenue, 0);
+
+      expect(total(dashboard({ range: "7d" }).revenueSeries)).toBe(1400);
+      expect(
+        total(dashboard({ range: "7d", course: String(other.id) }).revenueSeries)
+      ).toBe(400);
+    });
+  });
+
+  describe("PPP and country breakdown", () => {
+    it("groups sales and revenue by tier and by country, with an Unknown group for no country", () => {
+      addPurchase(base.course.id, 10000, "2025-06-10T00:00:00.000Z", "US");
+      addPurchase(base.course.id, 9000, "2025-06-11T00:00:00.000Z", "us");
+      addPurchase(base.course.id, 5000, "2025-06-12T00:00:00.000Z", "IN");
+      addPurchase(base.course.id, 5000, "2025-06-12T00:00:00.000Z", "ID");
+      addPurchase(base.course.id, 3000, "2025-06-13T00:00:00.000Z", "NG");
+      addPurchase(base.course.id, 7000, "2025-06-13T00:00:00.000Z", null);
+      addPurchase(base.course.id, 1000, "2025-06-13T00:00:00.000Z", "");
+
+      const { breakdown } = dashboard();
+
+      expect(breakdown.totalSales).toBe(7);
+      expect(breakdown.byTier).toEqual([
+        { tier: 1, label: "Full Price", sales: 2, revenue: 19000 },
+        { tier: 3, label: "50% off", sales: 2, revenue: 10000 },
+        { tier: null, label: "Unknown", sales: 2, revenue: 8000 },
+        { tier: 4, label: "70% off", sales: 1, revenue: 3000 },
+      ]);
+      expect(breakdown.byCountry).toEqual([
+        { country: "US", name: "United States", sales: 2, revenue: 19000 },
+        { country: null, name: "Unknown", sales: 2, revenue: 8000 },
+        { country: "ID", name: "Indonesia", sales: 1, revenue: 5000 },
+        { country: "IN", name: "India", sales: 1, revenue: 5000 },
+        { country: "NG", name: "Nigeria", sales: 1, revenue: 3000 },
+      ]);
+    });
+
+    it("only includes sales inside the range and for the selected course", () => {
+      const other = addCourse(base.instructor.id, "other");
+      addPurchase(base.course.id, 1000, "2025-06-10T00:00:00.000Z", "US");
+      addPurchase(base.course.id, 2000, "2025-05-17T23:59:59.999Z", "US"); // previous period
+      addPurchase(other.id, 400, "2025-06-10T00:00:00.000Z", "IN");
+
+      expect(dashboard().breakdown.totalSales).toBe(2);
+      const single = dashboard({ course: String(base.course.id) }).breakdown;
+      expect(single.byCountry).toEqual([
+        { country: "US", name: "United States", sales: 1, revenue: 1000 },
+      ]);
+      expect(dashboard({ range: "all" }).breakdown.totalSales).toBe(3);
+    });
+
+    it("counts a team purchase once and ignores coupon redemptions and other instructors", () => {
+      const buyer = addStudent("team-buyer@example.com");
+      const purchase = testDb
+        .insert(schema.purchases)
+        .values({
+          userId: buyer.id,
+          courseId: base.course.id,
+          amountPaid: 15000,
+          country: "PL",
+          createdAt: "2025-06-10T09:00:00.000Z",
+        })
+        .returning()
+        .get();
+      const team = testDb.insert(schema.teams).values({}).returning().get();
+      const redeemer = addStudent("r1@example.com");
+      testDb
+        .insert(schema.coupons)
+        .values({
+          teamId: team.id,
+          courseId: base.course.id,
+          code: "CODE-0",
+          purchaseId: purchase.id,
+          redeemedByUserId: redeemer.id,
+          redeemedAt: "2025-06-11T09:00:00.000Z",
+        })
+        .run();
+      testDb
+        .insert(schema.enrollments)
+        .values({
+          userId: redeemer.id,
+          courseId: base.course.id,
+          enrolledAt: "2025-06-11T09:00:00.000Z",
+        })
+        .run();
+      const rival = testDb
+        .insert(schema.users)
+        .values({
+          name: "Rival",
+          email: "rival@example.com",
+          role: schema.UserRole.Instructor,
+        })
+        .returning()
+        .get();
+      addPurchase(addCourse(rival.id, "rival-course").id, 8000, "2025-06-10T00:00:00.000Z", "PL");
+
+      const { breakdown } = dashboard();
+
+      expect(breakdown.byTier).toEqual([
+        { tier: 2, label: "30% off", sales: 1, revenue: 15000 },
+      ]);
+    });
+
+    it("is empty when there are no sales", () => {
+      expect(dashboard().breakdown).toEqual({
+        totalSales: 0,
+        byTier: [],
+        byCountry: [],
+      });
+    });
+  });
+
   describe("filters", () => {
     it("falls back to 30 days and all courses for invalid values", () => {
       const { filters } = dashboard({ range: "bogus", course: "abc" });
