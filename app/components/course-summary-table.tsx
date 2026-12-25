@@ -1,18 +1,10 @@
 import { Link } from "react-router";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
-import { formatUsd } from "~/lib/utils";
+import { formatPercent, formatRating, formatUsd } from "~/lib/utils";
 import type {
   CourseSummaryRow,
   DashboardRange,
 } from "~/services/instructorAnalyticsService";
-
-export function formatPercent(value: number | null) {
-  return value === null ? "—" : `${Math.round(value)}%`;
-}
-
-export function formatRating(average: number | null) {
-  return average === null ? "—" : `${average.toFixed(1)} / 5`;
-}
 
 export function CourseSummaryTable({
   rows,

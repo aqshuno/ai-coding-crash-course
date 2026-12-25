@@ -2,13 +2,9 @@ import { useSubmit } from "react-router";
 import { DollarSign, GraduationCap, ShoppingCart, Star, TrendingDown, TrendingUp, UserPlus } from "lucide-react";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
 import { CourseStatus } from "~/db/schema";
-import {
-  CourseSummaryTable,
-  formatPercent,
-  formatRating,
-} from "~/components/course-summary-table";
+import { CourseSummaryTable } from "~/components/course-summary-table";
 import { RevenueCharts } from "~/components/revenue-charts";
-import { formatUsd } from "~/lib/utils";
+import { formatPercent, formatRating, formatUsd } from "~/lib/utils";
 import type {
   CourseSummaryRow,
   DashboardFilters,

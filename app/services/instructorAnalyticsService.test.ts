@@ -534,6 +534,22 @@ describe("instructorAnalyticsService", () => {
       expect(dashboard({ range: "7d" }).kpis.completion.rate).toBe(100);
     });
 
+    it("excludes another instructor's students and progress", () => {
+      const rival = addRival();
+      const rivalCourse = addCourse(rival.id, "rival-course");
+      const [lesson] = addLessons(rivalCourse.id, 1);
+      addStudentWithProgress(rivalCourse.id, [lesson.id]);
+      addLessons(base.course.id, 1);
+      addStudentWithProgress(base.course.id, []);
+
+      expect(dashboard().kpis.completion).toMatchObject({
+        rate: 0,
+        enrolledStudents: 1,
+        completedStudents: 0,
+      });
+      expect(dashboard({}, rival.id).kpis.completion.rate).toBe(100);
+    });
+
     it("is restricted to the selected course", () => {
       const other = addCourse(base.instructor.id, "other");
       const [a] = addLessons(base.course.id, 1);
@@ -641,6 +657,15 @@ describe("instructorAnalyticsService", () => {
       expect(dashboard({ range: "all" }).courseSummary[0]).toMatchObject({
         enrollments: 1,
         revenue: 1700,
+      });
+    });
+
+    it("shows no completion rate for a course with enrollments but no lessons", () => {
+      addEnrollment(base.course.id, "2025-06-10T00:00:00.000Z");
+
+      expect(dashboard().courseSummary[0]).toMatchObject({
+        enrollments: 1,
+        completionRate: null,
       });
     });
 

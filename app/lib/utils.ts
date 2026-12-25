@@ -22,6 +22,16 @@ export function formatUsd(cents: number): string {
   }).format(cents / 100);
 }
 
+/** Whole-number percentage, or "—" when there is no value. */
+export function formatPercent(value: number | null): string {
+  return value === null ? "—" : `${Math.round(value)}%`;
+}
+
+/** Star rating out of 5, or "—" when there is no value. */
+export function formatRating(average: number | null): string {
+  return average === null ? "—" : `${average.toFixed(1)} / 5`;
+}
+
 /** Whole days between an ISO timestamp and now. Negative values clamp to 0. */
 export function daysSince(iso: string): number {
   const elapsed = Date.now() - new Date(iso).getTime();
