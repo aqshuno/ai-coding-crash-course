@@ -1,10 +1,36 @@
+import { Bar as ChartBar, BarChart, Cell, XAxis, YAxis } from "recharts";
 import { Star } from "lucide-react";
 import { Card, CardContent, CardHeader } from "~/components/ui/card";
+import {
+  ChartContainer,
+  ChartTooltip,
+  ChartTooltipContent,
+  type ChartConfig,
+} from "~/components/ui/chart";
 import { formatPercent } from "~/lib/utils";
 import type {
   CourseDetail as CourseDetailData,
+  FunnelLesson,
   QuizPassRate,
 } from "~/services/instructorAnalyticsService";
+
+const NORMAL_COLOR = "var(--chart-2)";
+const HIGHLIGHT_COLOR = "var(--chart-1)";
+
+const funnelConfig = {
+  share: { label: "Completed", color: NORMAL_COLOR },
+} satisfies ChartConfig;
+
+function HighlightBadge({ children }: { children: React.ReactNode }) {
+  return (
+    <span
+      className="rounded px-1.5 py-0.5 text-xs font-medium text-white"
+      style={{ backgroundColor: HIGHLIGHT_COLOR }}
+    >
+      {children}
+    </span>
+  );
+}
 
 function EmptyState({ children }: { children: React.ReactNode }) {
   return (
@@ -14,25 +40,96 @@ function EmptyState({ children }: { children: React.ReactNode }) {
   );
 }
 
-function Bar({
-  percent,
-  className,
-}: {
-  percent: number;
-  className: string;
-}) {
+function Bar({ percent, color }: { percent: number; color: string }) {
   return (
     <div className="h-2.5 w-full rounded-full bg-muted">
       <div
-        className={`h-full rounded-full ${className}`}
-        style={{ width: `${Math.min(100, Math.max(0, percent))}%` }}
+        className="h-full rounded-full"
+        style={{
+          width: `${Math.min(100, Math.max(0, percent))}%`,
+          backgroundColor: color,
+        }}
       />
     </div>
   );
 }
 
+const FUNNEL_ROW_HEIGHT = 36;
+
+function funnelLabel(lesson: FunnelLesson) {
+  return lesson.title.length > 24 ? `${lesson.title.slice(0, 23)}…` : lesson.title;
+}
+
+function FunnelChart({
+  funnel,
+  enrolledStudents,
+}: {
+  funnel: FunnelLesson[];
+  enrolledStudents: number;
+}) {
+  const data = funnel.map((lesson) => ({ ...lesson, label: funnelLabel(lesson) }));
+
+  return (
+    <ChartContainer
+      config={funnelConfig}
+      className="w-full"
+      style={{ height: Math.max(120, funnel.length * FUNNEL_ROW_HEIGHT + 24) }}
+    >
+      <BarChart
+        accessibilityLayer
+        layout="vertical"
+        data={data}
+        margin={{ left: 8, right: 16 }}
+      >
+        <XAxis
+          type="number"
+          domain={[0, 100]}
+          tickLine={false}
+          axisLine={false}
+          tickFormatter={(value: number) => `${value}%`}
+        />
+        <YAxis
+          type="category"
+          dataKey="label"
+          width={160}
+          tickLine={false}
+          axisLine={false}
+          interval={0}
+        />
+        <ChartTooltip
+          cursor={false}
+          content={
+            <ChartTooltipContent
+              hideIndicator
+              labelFormatter={(_, payload) => {
+                const lesson = payload?.[0]?.payload as FunnelLesson | undefined;
+                return lesson ? `${lesson.moduleTitle} · ${lesson.title}` : "";
+              }}
+              formatter={(value, _name, item) => {
+                const lesson = item.payload as FunnelLesson;
+                return `${formatPercent(Number(value))} (${lesson.completedStudents} of ${enrolledStudents})${
+                  lesson.isLargestDrop ? " · largest drop" : ""
+                }`;
+              }}
+            />
+          }
+        />
+        <ChartBar dataKey="share" radius={4} barSize={18}>
+          {data.map((lesson) => (
+            <Cell
+              key={lesson.lessonId}
+              fill={lesson.isLargestDrop ? HIGHLIGHT_COLOR : "var(--color-share)"}
+            />
+          ))}
+        </ChartBar>
+      </BarChart>
+    </ChartContainer>
+  );
+}
+
 function LessonFunnel({ detail }: { detail: CourseDetailData }) {
   const { funnel, enrolledStudents } = detail;
+  const largestDrop = funnel.find((lesson) => lesson.isLargestDrop);
 
   return (
     <Card>
@@ -51,32 +148,19 @@ function LessonFunnel({ detail }: { detail: CourseDetailData }) {
         ) : funnel.length === 0 ? (
           <EmptyState>This course has no lessons yet.</EmptyState>
         ) : (
-          <ol className="space-y-3">
-            {funnel.map((lesson) => (
-              <li key={lesson.lessonId}>
-                <div className="mb-1 flex items-baseline justify-between gap-3 text-sm">
-                  <span className={lesson.isLargestDrop ? "font-semibold" : ""}>
-                    {lesson.title}
-                    <span className="ml-2 text-xs text-muted-foreground">
-                      {lesson.moduleTitle}
-                    </span>
-                    {lesson.isLargestDrop && (
-                      <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700">
-                        Largest drop
-                      </span>
-                    )}
-                  </span>
-                  <span className="tabular-nums text-muted-foreground">
-                    {formatPercent(lesson.share)}
-                  </span>
-                </div>
-                <Bar
-                  percent={lesson.share ?? 0}
-                  className={lesson.isLargestDrop ? "bg-red-500" : "bg-primary"}
-                />
-              </li>
-            ))}
-          </ol>
+          <>
+            <FunnelChart funnel={funnel} enrolledStudents={enrolledStudents} />
+            {largestDrop && (
+              <p className="mt-2 text-sm">
+                <HighlightBadge>Largest drop</HighlightBadge>{" "}
+                <span className="font-medium">{largestDrop.title}</span>
+                <span className="text-muted-foreground">
+                  {" "}
+                  ({largestDrop.moduleTitle})
+                </span>
+              </p>
+            )}
+          </>
         )}
       </CardContent>
     </Card>
@@ -106,10 +190,7 @@ function RatingDistribution({ detail }: { detail: CourseDetailData }) {
                   {row.stars}
                   <Star className="size-3.5 text-muted-foreground" />
                 </span>
-                <Bar
-                  percent={(row.count / total) * 100}
-                  className="bg-amber-400"
-                />
+                <Bar percent={(row.count / total) * 100} color={NORMAL_COLOR} />
                 <span className="w-8 shrink-0 text-right tabular-nums text-muted-foreground">
                   {row.count}
                 </span>
@@ -132,8 +213,8 @@ function QuizRow({ quiz }: { quiz: QuizPassRate }) {
             {quiz.lessonTitle}
           </span>
           {quiz.isHardest && (
-            <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-xs font-medium text-red-700">
-              Hardest
+            <span className="ml-2">
+              <HighlightBadge>Hardest</HighlightBadge>
             </span>
           )}
         </span>
@@ -145,7 +226,7 @@ function QuizRow({ quiz }: { quiz: QuizPassRate }) {
       </div>
       <Bar
         percent={quiz.passRate ?? 0}
-        className={quiz.isHardest ? "bg-red-500" : "bg-primary"}
+        color={quiz.isHardest ? HIGHLIGHT_COLOR : NORMAL_COLOR}
       />
     </li>
   );
